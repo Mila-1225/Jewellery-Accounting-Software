@@ -1,0 +1,621 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  MANAGER
+  CASHIER
+  ACCOUNTANT
+}
+
+enum MetalType {
+  GOLD
+  SILVER
+  PLATINUM
+  OTHER
+}
+
+enum PurityType {
+  K24_999
+  K22_916
+  K18_750
+  K14_585
+  OTHER
+}
+
+enum PaymentMode {
+  CASH
+  CARD
+  UPI
+  BANK_TRANSFER
+  CHEQUE
+  GOLD_SAVINGS_SCHEME
+}
+
+enum TransactionType {
+  SALE
+  PURCHASE
+  RETURN
+  EXCHANGE
+  STOCK_TRANSFER
+  MANUFACTURING
+}
+
+enum InvoiceStatus {
+  DRAFT
+  COMPLETED
+  CANCELLED
+  RETURNED
+  PARTIAL_RETURN
+}
+
+enum SchemeStatus {
+  ACTIVE
+  MATURED
+  DEFAULTED
+  CLOSED
+}
+
+enum StockType {
+  PIECE
+  BY_WEIGHT
+}
+
+enum EmployeeStatus {
+  ACTIVE
+  ON_LEAVE
+  TERMINATED
+  RESIGNED
+}
+
+enum PaymentSimStatus {
+  PENDING
+  PROCESSING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+// ─── Company & Branch ───────────────────────────────────────────────
+
+model Company {
+  id          String   @id @default(uuid())
+  name        String
+  gstin       String?
+  address     String?
+  phone       String?
+  email       String?
+  logo        String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  branches   Branch[]
+  users      User[]
+}
+
+model Branch {
+  id          String   @id @default(uuid())
+  name        String
+  code        String   @unique
+  address     String?
+  phone       String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id])
+
+  users           User[]
+  inventories     Inventory[]
+  invoices        Invoice[]
+  rateFixings     RateFixing[]
+  stockMovements  StockMovement[]
+  stockTransfersFrom  StockMovement[] @relation("StockTransfersFrom")
+  stockTransfersTo    StockMovement[] @relation("StockTransfersTo")
+  ledgerEntries   LedgerEntry[]
+  cashBookEntries CashBookEntry[]
+  expenses        Expense[]
+  employees       Employee[]
+  cameras         Camera[]
+}
+
+// ─── Users & Auth ───────────────────────────────────────────────────
+
+model User {
+  id          String   @id @default(uuid())
+  name        String
+  email       String   @unique
+  password    String
+  role        Role
+  permissions String   @default("[]") // JSON array of permission strings
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id])
+
+  branchId    String?
+  branch      Branch?  @relation(fields: [branchId], references: [id])
+
+  rateFixings       RateFixing[]
+  invoices          Invoice[]
+  ledgerEntries     LedgerEntry[]
+  rateChangeLogs    RateChangeLog[]
+  expenses          Expense[]
+}
+
+// ─── Rate Management ────────────────────────────────────────────────
+
+model RateFixing {
+  id          String   @id @default(uuid())
+  date        DateTime @db.Date
+  metalType   MetalType
+
+  // Base rate: 24K/999 fine per 10 grams
+  baseRatePer10g   Decimal @db.Decimal(12, 2)
+
+  // Calculated rates per gram for each purity
+  rate24KPerGram   Decimal @db.Decimal(10, 2)  // = baseRatePer10g / 10
+  rate22KPerGram   Decimal @db.Decimal(10, 2)  // = 24K rate * 0.916
+  rate18KPerGram   Decimal @db.Decimal(10, 2)  // = 24K rate * 0.750
+  rate14KPerGram   Decimal @db.Decimal(10, 2)  // = 24K rate * 0.585
+
+  // Silver-specific: per kg or per 10g
+  rateSilverPerKg  Decimal? @db.Decimal(12, 2)
+
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  branchId    String
+  branch      Branch   @relation(fields: [branchId], references: [id])
+
+  createdById String
+  createdBy   User     @relation(fields: [createdById], references: [id])
+
+  changeLogs  RateChangeLog[]
+
+  @@unique([date, metalType, branchId])
+  @@index([date])
+}
+
+model RateChangeLog {
+  id              String   @id @default(uuid())
+  rateFixingId    String
+  rateFixing      RateFixing @relation(fields: [rateFixingId], references: [id])
+  oldBaseRate     Decimal  @db.Decimal(12, 2)
+  newBaseRate     Decimal  @db.Decimal(12, 2)
+  changedAt       DateTime @default(now())
+  changedById     String
+  changedBy       User     @relation(fields: [changedById], references: [id])
+  reason          String?
+}
+
+// ─── Inventory ──────────────────────────────────────────────────────
+
+model Category {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  description String?
+  createdAt   DateTime @default(now())
+
+  items       Inventory[]
+}
+
+model Inventory {
+  id              String   @id @default(uuid())
+  itemCode        String   @unique
+  barcode         String?
+  huid            String?  // Hallmark Unique ID
+  name            String
+  description     String?
+  stockType       StockType @default(PIECE)
+
+  metalType       MetalType
+  purity          PurityType
+  purityValue     Decimal @db.Decimal(5, 2) // e.g. 916, 750, 999
+
+  grossWeight     Decimal @db.Decimal(10, 3) // in grams
+  netWeight       Decimal @db.Decimal(10, 3) // metal weight
+  stoneWeight     Decimal @db.Decimal(10, 3) @default(0)
+  stoneType       String?
+  stonePrice      Decimal @db.Decimal(10, 2) @default(0)
+
+  makingChargePerGram  Decimal @db.Decimal(10, 2) @default(0)
+  makingChargeFixed    Decimal @db.Decimal(10, 2) @default(0)
+  makingChargeType     String  @default("per_gram") // per_gram, fixed, percentage
+  makingChargePct      Decimal @db.Decimal(5, 2) @default(0)
+
+  wastagePercent  Decimal @db.Decimal(5, 2) @default(0)
+  hsnCode         String?
+  tagPrice        Decimal @db.Decimal(12, 2) @default(0)
+
+  quantity        Int      @default(1)
+  minStock        Int      @default(1)
+
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  categoryId      String
+  category        Category @relation(fields: [categoryId], references: [id])
+
+  branchId        String
+  branch          Branch   @relation(fields: [branchId], references: [id])
+
+  invoiceItems    InvoiceItem[]
+  stockMovements  StockMovement[]
+
+  @@index([metalType, purity])
+  @@index([branchId])
+}
+
+model StockMovement {
+  id              String   @id @default(uuid())
+  transactionType TransactionType
+  quantity        Int
+  weight          Decimal @db.Decimal(10, 3)
+  rateAtTime      Decimal @db.Decimal(12, 2)
+  totalValue      Decimal @db.Decimal(14, 2)
+  reference       String? // invoice number, purchase ref, etc.
+  notes           String?
+  createdAt       DateTime @default(now())
+
+  inventoryId     String
+  inventory       Inventory @relation(fields: [inventoryId], references: [id])
+
+  branchId        String
+  branch          Branch    @relation(fields: [branchId], references: [id])
+
+  fromBranchId    String?
+  fromBranch      Branch?   @relation("StockTransfersFrom", fields: [fromBranchId], references: [id])
+
+  toBranchId      String?
+  toBranch        Branch?   @relation("StockTransfersTo", fields: [toBranchId], references: [id])
+
+  karigarName     String?  // for manufacturing/job-work tracking
+
+  @@index([inventoryId])
+  @@index([createdAt])
+}
+
+// ─── Customers ──────────────────────────────────────────────────────
+
+model Customer {
+  id          String   @id @default(uuid())
+  name        String
+  phone       String?
+  email       String?
+  address     String?
+  panNumber   String?
+  aadhaarNumber String?
+  gstin       String?
+  isVip       Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  invoices        Invoice[]
+  ledgerEntries   LedgerEntry[]
+  schemes         CustomerScheme[]
+}
+
+// ─── Billing / POS ──────────────────────────────────────────────────
+
+model Invoice {
+  id              String   @id @default(uuid())
+  invoiceNumber   String   @unique
+  invoiceDate     DateTime @default(now())
+  status          InvoiceStatus @default(COMPLETED)
+
+  subtotal        Decimal @db.Decimal(14, 2)
+  makingCharges   Decimal @db.Decimal(12, 2) @default(0)
+  stoneCharges    Decimal @db.Decimal(12, 2) @default(0)
+  discount        Decimal @db.Decimal(12, 2) @default(0)
+  gstAmount       Decimal @db.Decimal(12, 2) @default(0)
+  cgst            Decimal @db.Decimal(12, 2) @default(0)
+  sgst            Decimal @db.Decimal(12, 2) @default(0)
+  igst            Decimal @db.Decimal(12, 2) @default(0)
+  roundOff        Decimal @db.Decimal(6, 2) @default(0)
+  totalAmount     Decimal @db.Decimal(14, 2)
+
+  exchangeWeight   Decimal @db.Decimal(10, 3) @default(0)
+  exchangePurity   String?
+  exchangeRate     Decimal @db.Decimal(12, 2) @default(0)
+  exchangeValue    Decimal @db.Decimal(12, 2) @default(0)
+  netPayable       Decimal @db.Decimal(14, 2)
+
+  paymentMode      PaymentMode
+  amountPaid       Decimal @db.Decimal(14, 2) @default(0)
+  balanceDue       Decimal @db.Decimal(14, 2) @default(0)
+
+  notes            String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  customerId       String?
+  customer         Customer? @relation(fields: [customerId], references: [id])
+
+  branchId         String
+  branch           Branch    @relation(fields: [branchId], references: [id])
+
+  createdById      String
+  createdBy        User      @relation(fields: [createdById], references: [id])
+
+  items            InvoiceItem[]
+  payments         Payment[]
+  ledgerEntries    LedgerEntry[]
+
+  @@index([invoiceDate])
+  @@index([branchId])
+}
+
+model InvoiceItem {
+  id              String   @id @default(uuid())
+  quantity        Int      @default(1)
+  grossWeight     Decimal @db.Decimal(10, 3)
+  netWeight       Decimal @db.Decimal(10, 3)
+  stoneWeight     Decimal @db.Decimal(10, 3) @default(0)
+  stonePrice      Decimal @db.Decimal(10, 2) @default(0)
+  ratePerGram     Decimal @db.Decimal(10, 2)
+  metalValue      Decimal @db.Decimal(14, 2)
+  makingCharge    Decimal @db.Decimal(10, 2) @default(0)
+  makingChargeType String @default("per_gram")
+  itemTotal       Decimal @db.Decimal(14, 2)
+  huid            String?
+  hallmark        String?
+
+  invoiceId       String
+  invoice         Invoice  @relation(fields: [invoiceId], references: [id])
+
+  inventoryId     String
+  inventory       Inventory @relation(fields: [inventoryId], references: [id])
+
+  @@index([invoiceId])
+}
+
+model Payment {
+  id              String   @id @default(uuid())
+  amount          Decimal @db.Decimal(14, 2)
+  paymentMode     PaymentMode
+  reference       String? // card ref, UPI ref, cheque number
+  receivedAt      DateTime @default(now())
+  notes           String?
+
+  invoiceId       String
+  invoice         Invoice  @relation(fields: [invoiceId], references: [id])
+}
+
+// ─── Accounting ─────────────────────────────────────────────────────
+
+model LedgerEntry {
+  id              String   @id @default(uuid())
+  entryDate       DateTime @default(now())
+  description     String
+  debitAmount     Decimal @db.Decimal(14, 2) @default(0)
+  creditAmount    Decimal @db.Decimal(14, 2) @default(0)
+  balance         Decimal @db.Decimal(14, 2) @default(0)
+  referenceType   String? // invoice, payment, expense
+  referenceId     String?
+  createdAt       DateTime @default(now())
+
+  customerId      String?
+  customer        Customer? @relation(fields: [customerId], references: [id])
+
+  branchId        String
+  branch          Branch    @relation(fields: [branchId], references: [id])
+
+  createdById     String
+  createdBy       User      @relation(fields: [createdById], references: [id])
+
+  invoiceId       String?
+  invoice         Invoice?  @relation(fields: [invoiceId], references: [id])
+
+  @@index([customerId])
+  @@index([entryDate])
+}
+
+model Expense {
+  id              String   @id @default(uuid())
+  category        String   // rent, salary, utilities, etc.
+  description     String
+  amount          Decimal @db.Decimal(12, 2)
+  expenseDate     DateTime @default(now())
+  paymentMode     PaymentMode
+  reference       String?
+  createdAt       DateTime @default(now())
+
+  branchId        String
+  branch          Branch    @relation(fields: [branchId], references: [id])
+
+  createdById     String
+  createdBy       User      @relation(fields: [createdById], references: [id])
+
+  @@index([expenseDate])
+}
+
+model CashBookEntry {
+  id              String   @id @default(uuid())
+  entryDate       DateTime @default(now())
+  type            String   // IN or OUT
+  amount          Decimal @db.Decimal(12, 2)
+  description     String
+  referenceType   String?
+  referenceId     String?
+  createdAt       DateTime @default(now())
+
+  branchId        String
+  branch          Branch    @relation(fields: [branchId], references: [id])
+
+  @@index([entryDate])
+}
+
+// ─── Customer Schemes ───────────────────────────────────────────────
+
+model CustomerScheme {
+  id              String   @id @default(uuid())
+  schemeName      String
+  monthlyAmount   Decimal @db.Decimal(12, 2)
+  duration        Int     // months
+  totalPaid       Decimal @db.Decimal(14, 2) @default(0)
+  maturityValue   Decimal @db.Decimal(14, 2) @default(0)
+  startDate       DateTime
+  maturityDate    DateTime
+  status          SchemeStatus @default(ACTIVE)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  customerId      String
+  customer        Customer @relation(fields: [customerId], references: [id])
+
+  installments    SchemeInstallment[]
+}
+
+model SchemeInstallment {
+  id              String   @id @default(uuid())
+  installmentNo   Int
+  amount          Decimal @db.Decimal(12, 2)
+  paidDate        DateTime
+  rateAtPayment   Decimal @db.Decimal(12, 2) // gold rate when paid
+  weightEarned    Decimal @db.Decimal(10, 3) // grams earned at that rate
+  createdAt       DateTime @default(now())
+
+  schemeId        String
+  scheme          CustomerScheme @relation(fields: [schemeId], references: [id])
+}
+
+// ─── Employee Management ───────────────────────────────────────
+
+model Employee {
+  id              String   @id @default(uuid())
+  employeeCode    String   @unique
+  name            String
+  phone           String?
+  email           String?
+  address         String?
+  dateOfBirth     DateTime?
+  dateOfJoining   DateTime
+  designation     String
+  department      String
+  salary          Decimal  @db.Decimal(12, 2)
+  status          EmployeeStatus @default(ACTIVE)
+  photo           String?
+  aadhaarNumber   String?
+  panNumber       String?
+  bankAccountNo   String?
+  bankName        String?
+  ifscCode        String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  branchId        String
+  branch          Branch   @relation(fields: [branchId], references: [id])
+
+  attendance      Attendance[]
+  salaryPayments  SalaryPayment[]
+}
+
+model Attendance {
+  id          String   @id @default(uuid())
+  date        DateTime @db.Date
+  checkIn     DateTime?
+  checkOut    DateTime?
+  status      String   // PRESENT, ABSENT, HALF_DAY, LATE, ON_LEAVE
+  overtime    Decimal? @db.Decimal(5, 2) // hours
+  notes       String?
+  createdAt   DateTime @default(now())
+
+  employeeId  String
+  employee    Employee @relation(fields: [employeeId], references: [id])
+
+  @@unique([employeeId, date])
+}
+
+model SalaryPayment {
+  id              String   @id @default(uuid())
+  month           Int
+  year            Int
+  basicSalary     Decimal @db.Decimal(12, 2)
+  deductions      Decimal @db.Decimal(12, 2) @default(0)
+  bonus           Decimal @db.Decimal(12, 2) @default(0)
+  netPayable      Decimal @db.Decimal(12, 2)
+  paidDate        DateTime?
+  paymentMode     String  @default("BANK_TRANSFER")
+  status          String  @default("PENDING") // PENDING, PAID, CANCELLED
+  notes           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  employeeId      String
+  employee        Employee @relation(fields: [employeeId], references: [id])
+
+  @@unique([employeeId, month, year])
+}
+
+// ─── Camera Management ─────────────────────────────────────────
+
+model Camera {
+  id              String   @id @default(uuid())
+  name            String
+  location        String
+  streamUrl       String?
+  ipAddress       String?
+  brand           String?
+  model           String?
+  resolution      String? // "1080p", "4K", "720p"
+  isActive        Boolean  @default(true)
+  isRecording     Boolean  @default(false)
+  lastMotionAt    DateTime?
+  storageDays     Int      @default(30)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  branchId        String
+  branch          Branch   @relation(fields: [branchId], references: [id])
+
+  alerts          CameraAlert[]
+}
+
+model CameraAlert {
+  id              String   @id @default(uuid())
+  type            String   // MOTION, OFFLINE, TAMPERING, STORAGE_LOW
+  message         String
+  severity        String   @default("INFO") // INFO, WARNING, CRITICAL
+  resolved        Boolean  @default(false)
+  resolvedAt      DateTime?
+  createdAt       DateTime @default(now())
+
+  cameraId        String
+  camera          Camera   @relation(fields: [cameraId], references: [id])
+}
+
+// ─── Payment Simulation ────────────────────────────────────────
+
+model PaymentSimulation {
+  id              String   @id @default(uuid())
+  amount          Decimal @db.Decimal(14, 2)
+  paymentMethod   String   // UPI, CASH, CARD, EMI, BANK_TRANSFER, CHEQUE
+  status          PaymentSimStatus @default(PENDING)
+  reference       String?
+  upiId           String?
+  cardLast4       String?
+  bankName        String?
+  emiMonths       Int?
+  emiRate         Decimal? @db.Decimal(5, 2)
+  emiMonthly      Decimal? @db.Decimal(12, 2)
+  simulatedAt     DateTime @default(now())
+  completedAt     DateTime?
+  failureReason   String?
+  customerName    String?
+  invoiceRef      String?
+  notes           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
